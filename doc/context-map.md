@@ -45,7 +45,7 @@
 ### 2.3 权限与 RBAC 上下文（permission-service）
 
 - **职责**：角色与权限定义、绑定、授权记录、菜单树、数据范围规则、鉴权判定。
-- **对外能力**：`PermissionChecker`（OHS）；`RoleGranted`/`RoleRevoked` 事件驱动会话态重算（权限版本递增）。
+- **对外能力**：`PermissionChecker`（OHS）；`RoleGranted`/`RoleRevoked` 事件携带该用户 `UserPermissionVersion` 新值，驱动**该用户**会话态重算。
 - **明确不做什么**：不校验凭证、不管账号状态。
 
 ## 3. 上下文映射关系
@@ -55,7 +55,7 @@
 | 组织 → 用户与会话 | Organization → Identity | 客户-供应商 + ACL | 用户聚合仅持 `OrgId` 标识引用；挂用户时经 ACL 校验目标组织 effectiveStatus（有效停用分支禁挂） |
 | 用户与会话 → 权限 | Identity → Access Control | OHS + 事件流 + ACL | 授权变更（RoleGranted/RoleRevoked）→ 会话权限版本重算；停用/锁定用户 → 会话级联失效后鉴权一律拒绝 |
 | 组织 → 权限 | Organization → Access Control | OHS + ACL | 数据范围 ORG_AND_CHILD/CUSTOM 按组织路径展开；组织移动（OrgTreeChanged）触发数据范围快照失效 |
-| 权限 → 用户与会话 | Access Control → Identity | 事件流 + ACL | 权限版本号递增由 RBAC 侧发起，会话态消费重算；`GrantedAuthority` 装配发生在防腐层 |
+| 权限 → 用户与会话 | Access Control → Identity | 事件流 + ACL | `RoleGranted`/`RoleRevoked` 携带该用户新版本号，由 RBAC 侧发起；会话态仅**该用户**消费重算（每用户版本，范围隔离）；`GrantedAuthority` 装配发生在防腐层 |
 | 三上下文 → 审计 | — | 事件订阅 | 领域事件落地审计（后续通用域） |
 
 ## 4. 跨上下文契约要点

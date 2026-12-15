@@ -19,8 +19,9 @@
 | 认证主体 | AuthenticatedPrincipal | 认证成功产出的主体快照（UserId、Username、状态、认证方式、时间） | 值对象 |
 | 认证方式 | AuthenticationMethod | `PASSWORD`（本期）/ `OAUTH2` / `SMS`（预留） | 策略 |
 | 认证失败原因 | AuthFailureReason | ACCOUNT_NOT_USABLE / ACCOUNT_LOCKED / BAD_CREDENTIALS / CREDENTIALS_EXPIRED / USER_NOT_FOUND（仅审计，对外模糊） | 枚举 |
-| 会话 | SessionState | 认证后的一次有效访问上下文（聚合根）：会话标识、用户标识、状态、权限版本 | 领域模型，实现框架无关 |
-| 权限版本 | PermissionVersion | 授权变更时递增的版本号，触发会话态重算，实现撤销零延迟 | 会话字段 |
+| 会话 | SessionState | 认证后的一次有效访问上下文（聚合根）：会话标识、用户标识、状态、权限版本快照 | 领域模型，实现框架无关 |
+| 用户权限版本 | UserPermissionVersion | **每用户一份**的权威版本号（值对象），归属 RBAC 上下文；该用户授权变更（grant/revoke）时严格 +1，是会话重算的触发源 | 权威值，存于 RBAC 侧 |
+| 权限版本（快照） | PermissionVersion | 会话聚合内保存的 `long` 快照值，来自对应 `UserPermissionVersion` 经 ACL 映射；与权威值不等即重算 | 会话字段，非权威 |
 | 薄会话 | Thin Session | 对外令牌只携带会话标识与用户标识；权限一律由服务端会话态下发 | 不变量 |
 | 会话失效 | Session Revocation | 用户停用/锁定/改密 → 该用户全部活跃会话立即失效 | 不变量 |
 | 锁定 | Lockout | 连续认证失败达阈值后的临时禁入；到期自动解锁，管理员可提前解锁 | 策略可配置 |
@@ -36,7 +37,7 @@
 | 权限绑定 | PermissionBinding | 角色↔权限多对多，聚合内实体，去重；权限集合在聚合内维护 | 无独立关联表 CRUD |
 | 菜单 | Menu | 界面导航节点：单父无环、**允许多个顶级节点**、路由/组件路径 | 聚合根 |
 | 可见菜单 | Visible Menus | 用户可见菜单由所持角色权限并集**派生**，不存储角色-菜单关系 | 派生查询 |
-| 授权 | RoleAssignment | 用户↔角色的授予记录聚合（去重、仅 ENABLED 角色、逐条审计） | 独立聚合 |
+| 授权 | RoleAssignment | 用户↔角色的授予记录聚合（去重、仅 ENABLED 角色、逐条审计），并持有该用户的 `UserPermissionVersion` 权威值 | 独立聚合 |
 | 鉴权 | Permission Check | 权限并集判定；唯一真相在服务端会话态 | 领域服务 |
 | 数据范围 | DataScope | 数据可见边界规则，随角色持有 | 值对象/规则 |
 | 数据范围类型 | DataScopeType | `SELF` 仅本人（**默认**）/ `ORG` 本组织 / `ORG_AND_CHILD` 本组织及子组织 / `CUSTOM` 指定组织集合 | 无规则时按 SELF 收窄 |

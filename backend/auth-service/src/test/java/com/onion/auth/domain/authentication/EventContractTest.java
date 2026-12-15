@@ -5,17 +5,18 @@ import com.onion.auth.domain.user.UserId;
 import com.onion.auth.domain.user.event.UserDisabled;
 import com.onion.auth.domain.session.SessionState;
 import com.onion.auth.domain.session.SessionStatus;
+import com.onion.auth.application.RecalculateSessionOnPermissionChangeUseCase;
 import com.onion.auth.domain.session.SessionService;
 import com.onion.auth.domain.session.event.PermissionsRecalculated;
 import com.onion.auth.domain.user.event.PasswordChanged;
 import com.onion.common.domain.DomainEvent;
+import com.onion.common.domain.PermissionChangeSignal;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -71,45 +72,37 @@ class EventContractTest {
         assertThat(session.pullEvents()).isEmpty();
     }
 
-    /**
-     * ACL 契约：权限上下文的 RoleGranted/RoleRevoked 经消息层投递时，只携带
-     * 原始用户标识与权威权限版本号；会话上下文用防腐层映射为本地 UserId，
-     * 不形成对 permission-service 的编译依赖。
-     */
-    record RoleChangeNotice(String userIdRaw, long permissionVersion, Instant occurredAt, String changeType) {
-        UserId toLocalUserId() { return new UserId(UUID.fromString(userIdRaw)); }
-    }
-
     @Test
-    @DisplayName("CC-03 RoleGranted/RoleRevoked → 权限版本递增 → SessionState 重算链路完整")
-    void CC03_grantRevokeToSessionRecalculation() {
+    @DisplayName("CC-03 跨上下文契约：ACL 信号 → 应用用例 → SessionState 重算链路完整")
+    void CC03_permissionSignalToSessionRecalculation() {
         UserId uid = UserId.generate();
         String rawId = uid.toString();                       // 跨上下文只传标识
         SessionState session = SessionState.open(uid, 5L, T0, Duration.ofHours(2));
         StubSessionRepo repo = new StubSessionRepo(session);
-        SessionService service = new SessionService(repo);
+        RecalculateSessionOnPermissionChangeUseCase useCase =
+                new RecalculateSessionOnPermissionChangeUseCase(new SessionService(repo));
         session.pullEvents();                                // 清空 SessionStarted
 
-        // ① RBAC 授予角色：权威版本 5→6，投递 RoleGranted 契约
-        RoleChangeNotice granted = new RoleChangeNotice(rawId, 6L, T0.plusSeconds(1), "GRANTED");
-        service.recalculateAll(granted.toLocalUserId(), granted.permissionVersion(), granted.occurredAt());
+        // ① RBAC 授予角色：权威版本 5→6，经 ACL 净化为 PermissionChangeSignal
+        PermissionChangeSignal granted = new PermissionChangeSignal(rawId, 6L, T0.plusSeconds(1));
+        useCase.execute(granted);
         assertThat(session.permissionVersion()).isEqualTo(6L);
         assertThat(session.pullEvents()).singleElement().isInstanceOf(PermissionsRecalculated.class);
 
-        // ② RBAC 撤销角色：版本 6→7，投递 RoleRevoked 契约
-        RoleChangeNotice revoked = new RoleChangeNotice(rawId, 7L, T0.plusSeconds(2), "REVOKED");
-        service.recalculateAll(revoked.toLocalUserId(), revoked.permissionVersion(), revoked.occurredAt());
+        // ② RBAC 撤销角色：版本 6→7
+        PermissionChangeSignal revoked = new PermissionChangeSignal(rawId, 7L, T0.plusSeconds(2));
+        useCase.execute(revoked);
         assertThat(session.permissionVersion()).isEqualTo(7L);
         assertThat(session.pullEvents()).singleElement().isInstanceOf(PermissionsRecalculated.class);
 
         // ③ 重复投递同一版本：幂等无额外事件；会话版本已是权威值 → 撤销零延迟
-        service.recalculateAll(revoked.toLocalUserId(), 7L, T0.plusSeconds(3));
+        useCase.execute(new PermissionChangeSignal(rawId, 7L, T0.plusSeconds(3)));
         assertThat(session.permissionVersion()).isEqualTo(7L);
         assertThat(session.pullEvents()).isEmpty();
 
         // ④ 链路终点：会话权限版本 == RBAC 权威版本，且会话复核仍有效
         assertThat(session.isValidAt(T0.plusSeconds(4))).isTrue();
-        assertThat(session.permissionVersion()).isEqualTo(revoked.permissionVersion());
+        assertThat(session.permissionVersion()).isEqualTo(revoked.newVersion());
     }
 
     static class StubSessionRepo implements com.onion.auth.domain.session.SessionRepository {

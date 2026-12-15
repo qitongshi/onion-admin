@@ -12,7 +12,7 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** RoleAssignment 聚合行为规格（同源 doc/test-strategy-iam.md：AS-01~AS-05）。 */
+/** RoleAssignment 聚合行为规格（同源 doc/test-strategy-iam.md：AS-01~AS-05 + I-A5）。 */
 @DisplayName("授权聚合")
 class RoleAssignmentTest {
 
@@ -22,7 +22,7 @@ class RoleAssignmentTest {
     static final RoleId R2 = new RoleId("role-2");
 
     @Test
-    @DisplayName("AS-01 授予角色：去重列表含角色，发布 RoleGranted")
+    @DisplayName("AS-01 授予角色：去重列表含角色，发布携带新版本的 RoleGranted")
     void grant() {
         RoleAssignment assignment = RoleAssignment.forUser(UID);
         assignment.grant(R1, T0, "admin");
@@ -33,10 +33,11 @@ class RoleAssignmentTest {
         RoleGranted granted = (RoleGranted) events.get(0);
         assertThat(granted.userId()).isEqualTo(UID);
         assertThat(granted.roleId()).isEqualTo(R1);
+        assertThat(granted.newVersion()).isEqualTo(2L); // 初始 1 → 首次授予 2
     }
 
     @Test
-    @DisplayName("AS-02 重复授予同一角色：幂等无事件")
+    @DisplayName("AS-02 重复授予同一角色：幂等无事件、版本不变")
     void duplicateGrant() {
         RoleAssignment assignment = RoleAssignment.forUser(UID);
         assignment.grant(R1, T0, "admin");
@@ -45,6 +46,7 @@ class RoleAssignmentTest {
 
         assertThat(assignment.roleIds()).hasSize(1);
         assertThat(assignment.pullEvents()).isEmpty();
+        assertThat(assignment.version().value()).isEqualTo(2L);
     }
 
     @Test
@@ -65,7 +67,7 @@ class RoleAssignmentTest {
     }
 
     @Test
-    @DisplayName("AS-05 撤销：发布 RoleRevoked")
+    @DisplayName("AS-05 撤销：发布携带新版本的 RoleRevoked")
     void revoke() {
         RoleAssignment assignment = RoleAssignment.forUser(UID);
         assignment.grant(R1, T0, "admin");
@@ -73,19 +75,27 @@ class RoleAssignmentTest {
         assignment.revoke(R1, T0.plusSeconds(1));
 
         assertThat(assignment.roleIds()).isEmpty();
-        assertThat(assignment.pullEvents()).singleElement().isInstanceOf(RoleRevoked.class);
+        List<?> events = assignment.pullEvents();
+        assertThat(events).singleElement().isInstanceOf(RoleRevoked.class);
+        assertThat(((RoleRevoked) events.get(0)).newVersion()).isEqualTo(3L); // 授予 2 → 撤销 3
     }
 
     @Test
-    @DisplayName("权限版本：授予/撤销触发递增，幂等操作不递增")
+    @DisplayName("I-A5 版本严格单调递增：初始1→授予2→授予3→撤销4；幂等授予不递增")
     void versionBump() {
-        VersionCounter version = new VersionCounter(5L);
         RoleAssignment assignment = RoleAssignment.forUser(UID);
-        assignment.grant(R1, T0, "admin");
-        version.bump(); // 应用层消费 RoleGranted 后递增
-        assertThat(version.value()).isEqualTo(6L);
+        assertThat(assignment.version().value()).isEqualTo(1L);
 
-        assignment.grant(R1, T0.plusSeconds(1), "admin"); // 幂等
-        assertThat(version.value()).isEqualTo(6L);
+        assignment.grant(R1, T0, "admin");
+        assertThat(assignment.version().value()).isEqualTo(2L);
+
+        assignment.grant(R2, T0.plusSeconds(1), "admin");
+        assertThat(assignment.version().value()).isEqualTo(3L);
+
+        assignment.revoke(R1, T0.plusSeconds(2));
+        assertThat(assignment.version().value()).isEqualTo(4L);
+
+        assignment.grant(R2, T0.plusSeconds(3), "admin"); // R2 仍在集合中：幂等，版本仍 4
+        assertThat(assignment.version().value()).isEqualTo(4L);
     }
 }

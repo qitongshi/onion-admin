@@ -83,7 +83,7 @@ SessionState
  ├─ SessionId id
  ├─ UserId userId
  ├─ SessionStatus status = ACTIVE | REVOKED | EXPIRED
- ├─ PermissionVersion permissionVersion   ← 权限快照锚点
+ ├─ long permissionVersion                ← 权限版本快照（来自 UserPermissionVersion，经 ACL 映射）
  ├─ issuedAt / expiresAt / lastSeenAt?
  └─ revoke() / expire() / recalculate(newVersion)
 ```
@@ -94,7 +94,7 @@ SessionState
 | --- | --- |
 | I-S1 | 薄会话：对外令牌只含 SessionId + UserId；权限一律由服务端会话态下发，令牌不含权限 |
 | I-S2 | 级联失效：用户 DISABLED / LOCKED / PasswordChanged → 该用户全部 ACTIVE 会话立即 REVOKED |
-| I-S3 | 每请求服务端复核会话态与权限版本；授权变更递增全局权限版本，触发会话重算 → 撤销零延迟，不等待令牌过期 |
+| I-S3 | 每请求服务端复核会话态与权限版本；该用户授权变更递增其 `UserPermissionVersion`，会话快照落后则重算 → 撤销零延迟，不等待令牌过期；**改 A 用户不影响 B 用户会话** |
 
 > 实现框架无关：会话的物理载体（Spring Session / Redis / 自研）是基础设施映射，不反向影响本聚合。
 
@@ -191,17 +191,21 @@ Menu
 ```
 RoleAssignment
  ├─ UserId userId（聚合自然键，跨上下文标识引用）
+ ├─ UserPermissionVersion version（权威值，初始 1）
  └─ List<RoleGranted> { RoleId, GrantedAt, GrantedBy }
 ```
 
 | 编号 | 不变量 |
 | --- | --- |
-| I-A1 | RoleId 去重；重复授予幂等（不改状态不发事件不递增权限版本） |
+| I-A1 | RoleId 去重；重复授予幂等（不改状态不发事件不递增版本） |
 | I-A2 | 仅允许授予 ENABLED 状态角色 |
 | I-A3 | 撤销未授予的角色 → 领域异常 |
-| I-A4 | 授予/撤销发布 `RoleGranted` / `RoleRevoked` 并**递增全局权限版本** → 会话态重算（撤销零延迟） |
+| I-A4 | 授予/撤销发布 `RoleGranted` / `RoleRevoked`（携带新版本号）并**递增该用户的 `UserPermissionVersion`** → 仅该用户会话态重算（撤销零延迟） |
+| I-A5 | 版本与授权变更在同一聚合内原子递增；幂等变更不递增；版本号严格单调递增 |
 
-> 决断记录：授权关系独立成聚合而非收进 User（避免大而全与并发互锁）；不变量归属决定聚合边界。
+> 决断记录：
+> 1. 授权关系独立成聚合而非收进 User（避免大而全与并发互锁）；不变量归属决定聚合边界。
+> 2. 权限版本取**每用户一份**（非全局）：版本号语义为「该用户权限第几版」，改 A 用户不影响 B 用户会话，重算范围精确、无全局并发热点。权威值存于 RBAC 侧 `RoleAssignment`，会话侧仅持 `long` 快照经 ACL 映射。
 
 ## 4. 领域服务与规约
 

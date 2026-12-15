@@ -30,6 +30,7 @@ class RoleAssignmentContractTest {
         assertThat(events).singleElement().isInstanceOf(RoleGranted.class);
         RoleGranted event = (RoleGranted) events.get(0);
         assertThat(event.userId().value()).isEqualTo("a-raw-user-id"); // 原始标识供 ACL 映射
+        assertThat(event.newVersion()).isEqualTo(2L);                  // 权威版本供下游重算
         assertThat(event.occurredAt()).isEqualTo(T0);
     }
 
@@ -46,6 +47,8 @@ class RoleAssignmentContractTest {
         assertThat(assignment.pullEvents()).isEmpty();
 
         assignment.revoke(role, T0.plusSeconds(2));
-        assertThat(assignment.pullEvents()).singleElement().isInstanceOf(RoleRevoked.class);
+        List<?> events = assignment.pullEvents();
+        assertThat(events).singleElement().isInstanceOf(RoleRevoked.class);
+        assertThat(((RoleRevoked) events.get(0)).newVersion()).isEqualTo(3L);
     }
 }

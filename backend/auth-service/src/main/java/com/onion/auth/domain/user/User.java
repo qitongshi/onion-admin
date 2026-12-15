@@ -142,8 +142,8 @@ public class User extends AggregateRoot {
 
     /** 供认证流程登记成功登录：计数清零（I-U4）。 */
     public void registerLoginSuccess(Instant now) {
-        if (lockout.failureCount() > 0 || status() == UserStatus.LOCKED) {
-            unlock(now);
+        if (status() == UserStatus.LOCKED) {
+            unlock(now); // 到期/成功后解锁：LOCKED → ACTIVE，计数清零
             return;
         }
         this.lockout = lockout.reset();

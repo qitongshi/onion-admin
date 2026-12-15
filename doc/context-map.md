@@ -4,82 +4,64 @@
 
 | 子域 | 类型 | 说明 | 优先级 |
 | --- | --- | --- | --- |
-| 访问控制（RBAC + 数据权限） | **核心域** | 本系统作为通用后台的产品差异化能力：功能权限、数据权限、鉴权性能 | P0 |
-| 身份与认证 | 支撑域 | 账户生命周期、凭证、认证、锁定策略 | P0 |
-| 组织机构 | 支撑域 | 机构树、归属关系，为数据权限提供锚点 | P1 |
+| 权限与 RBAC（角色、权限、菜单、数据范围） | **核心域** | 本系统作为通用后台的产品差异化能力：权限并集判定、数据范围、撤销零延迟 | P0 |
+| 用户与会话 | 支撑域 | 凭证、账号、状态、会话、登录用例 | P0 |
+| 组织 | 支撑域 | 单父树形组织、有效停用，为数据范围提供锚点 | P1 |
 | 字典/日志/文件/基础配置 | 通用域 | 后续模块，可采购/复用方案 | P2 |
 
-## 2. 限界上下文
+## 2. 限界上下文与代码落点
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                     通用后台管理系统                       │
-│                                                         │
-│  ┌───────────────┐  ┌────────────────┐  ┌────────────┐  │
-│  │ 组织上下文      │  │ 身份上下文      │  │ 访问控制    │  │
-│  │ Organization   │  │ Identity       │  │ 上下文      │  │
-│  │ Context        │  │ Context        │  │ Access     │  │
-│  │                │  │                │  │ Control    │  │
-│  │ Organization   │  │ User           │  │ Context    │  │
-│  │ (机构聚合)      │  │ (用户聚合)      │  │            │  │
-│  │                │  │ Authentication │  │ Role       │  │
-│  │                │  │ Record(认证记录)│  │ Permission │  │
-│  │                │  │                │  │ RoleAssign │ │
-│  └───────────────┘  └────────────────┘  └────────────┘  │
-└─────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────┐
+│                        通用后台管理系统（单仓多模块）              │
+│                                                               │
+│  ┌──────────────┐  ┌────────────────┐  ┌───────────────────┐  │
+│  │ 组织上下文     │  │ 用户与会话上下文 │  │ 权限与 RBAC 上下文 │  │
+│  │ org-service   │  │ auth-service   │  │ permission-svc   │  │
+│  │               │  │                │  │                   │  │
+│  │ Organization  │  │ User           │  │ Role             │  │
+│  │ (机构聚合)     │  │ SessionState   │  │ Permission       │  │
+│  │ OrgPath       │  │ Authentication │  │ Menu             │  │
+│  │ EffectiveOrg  │  │ Record(审计)   │  │ RoleAssignment   │  │
+│  │ Status(派生)  │  │                │  │ DataScopeRule    │  │
+│  └──────────────┘  └────────────────┘  └───────────────────┘  │
+│                                                               │
+│           common-domain（公共基座：聚合根/值对象/规约/          │
+│           事件接口/仓储接口/错误映射，无框架依赖）               │
+└───────────────────────────────────────────────────────────────┘
 ```
 
-### 2.1 组织上下文（Organization Context）
+### 2.1 组织上下文（org-service）
 
-- **职责**：机构树的建立、移动、停用；机构编码唯一性；路径重算。
-- **对外能力**：`OrgInfo` 查询服务（开放主机服务 OHS），按 OrgId 返回机构快照（含路径），供数据权限判定机构范围。
+- **职责**：机构树建立、移动、启停；OrgPath 重算；effectiveStatus 派生解析。
+- **对外能力**：`OrgInfo` 查询（OHS）：按 OrgId 返回机构快照（含路径与有效状态），供数据范围展开与挂用户校验。
 
-### 2.2 身份上下文（Identity Context）
+### 2.2 用户与会话上下文（auth-service）
 
-- **职责**：用户注册/激活/停用/锁定生命周期；凭证管理与校验（密码哈希策略）；认证记录与锁定策略。
-- **对外能力**：
-  - `AuthenticationService`（OHS）：输入用户名+凭证材料，输出认证结果与用户身份快照（UserId、UserStatus、主归属 OrgId）。
-  - 领域事件流：`UserRegistered`、`UserActivated`、`UserLocked`、`UserDisabled` 等。
-- **明确不做什么**：不判断用户有什么权限（那是访问控制上下文的事）。
+- **职责**：用户凭证、账号状态、锁定、会话生命周期与级联失效、认证流程。
+- **对外能力**：`AuthenticationService`（OHS）认证；`UserSnapshot` 事件流（UserCreated/Disabled/Enabled/Locked/Moved 等）。
+- **明确不做什么**：不判断用户有什么权限、不管角色。
 
-### 2.3 访问控制上下文（Access Control Context）
+### 2.3 权限与 RBAC 上下文（permission-service）
 
-- **职责**：角色与权限的定义与绑定；用户↔角色的授予；鉴权查询（含数据权限规则）。
-- **对外能力**：
-  - `PermissionChecker`（OHS）：输入 UserId + PermissionCode，输出允许/拒绝。
-  - `MenuAssembler` 预留：按用户权限聚合可见菜单（后续模块扩展点）。
-- **明确不做什么**：不校验凭证（身份上下文的事）。
+- **职责**：角色与权限定义、绑定、授权记录、菜单树、数据范围规则、鉴权判定。
+- **对外能力**：`PermissionChecker`（OHS）；`RoleGranted`/`RoleRevoked` 事件驱动会话态重算（权限版本递增）。
+- **明确不做什么**：不校验凭证、不管账号状态。
 
 ## 3. 上下文映射关系
 
-```
-Organization Context          Identity Context
-        │                            │
-        │  客户-供应商（上游 Org）      │
-        │  归属引用: OrgId            │
-        ▼                            ▼
-   ┌───────── ACL ─────────┐   ┌──── 事件/OHS ────┐
-   │ OrgInfo 快照(只读)      │   │ UserSnapshot 只读 │
-   └───────────┬────────────┘   └────────┬──────────┘
-               │                         │
-               ▼                         ▼
-        ┌──────────────────────────────────┐
-        │      Access Control Context       │
-        │  数据权限锚点: OrgPath              │
-        │  鉴权输入: UserId + PermissionCode │
-        └──────────────────────────────────┘
-```
-
 | 关系 | 上游 → 下游 | 集成模式 | 说明 |
 | --- | --- | --- | --- |
-| 组织 → 身份 | Organization → Identity | **客户-供应商 + ACL** | 身份上下文仅持有 `OrgId` 标识引用，通过 ACL 转换 `OrgInfo` 为本地值对象，禁止直接依赖组织模型 |
-| 身份 → 访问控制 | Identity → Access Control | **开放主机服务 + 事件流 + ACL** | 访问控制消费 `UserDisabled`/`UserActivated` 事件决定授权冻结；鉴权时以 `UserSnapshot`（UserId+Status）作输入，不加载用户聚合 |
-| 组织 → 访问控制 | Organization → Access Control | **开放主机服务 + ACL** | 数据权限规则以 `OrgPath` 为锚点做范围裁剪 |
-| 三上下文 → 日志/审计 | — | 事件订阅（后续通用域） | 领域事件落地审计 |
+| 组织 → 用户与会话 | Organization → Identity | 客户-供应商 + ACL | 用户聚合仅持 `OrgId` 标识引用；挂用户时经 ACL 校验目标组织 effectiveStatus（有效停用分支禁挂） |
+| 用户与会话 → 权限 | Identity → Access Control | OHS + 事件流 + ACL | 授权变更（RoleGranted/RoleRevoked）→ 会话权限版本重算；停用/锁定用户 → 会话级联失效后鉴权一律拒绝 |
+| 组织 → 权限 | Organization → Access Control | OHS + ACL | 数据范围 ORG_AND_CHILD/CUSTOM 按组织路径展开；组织移动（OrgTreeChanged）触发数据范围快照失效 |
+| 权限 → 用户与会话 | Access Control → Identity | 事件流 + ACL | 权限版本号递增由 RBAC 侧发起，会话态消费重算；`GrantedAuthority` 装配发生在防腐层 |
+| 三上下文 → 审计 | — | 事件订阅 | 领域事件落地审计（后续通用域） |
 
 ## 4. 跨上下文契约要点
 
-1. **跨上下文引用一律用标识（OrgId / UserId / RoleId / PermissionId），禁止对象级引用**。
-2. 身份上下文发布的事件**已发生事实**命名（过去式），访问控制幂等消费。
-3. `UserSnapshot` / `OrgInfo` 是防腐层后的本地值对象，字段语义同源统一语言。
-4. 鉴权链路：`认证（Identity）→ 取快照 → 鉴权（AccessControl）`，两上下文不互相调用聚合方法。
+1. **跨上下文引用一律用标识（OrgId / UserId / RoleId / PermissionId / SessionId），禁止对象级引用**。
+2. 事件以**已发生事实**命名（过去式），消费方幂等；值未变即幂等：不改状态、不发事件、不递增版本。
+3. 密码哈希绝不出现在值对象、DTO、日志、事件中；事件载荷只带 UserId 等标识。
+4. 鉴权链路：认证（用户与会话）→ 会话态（权限版本）→ 鉴权（RBAC 并集判定）。
+5. 单仓多模块（Maven 多模块），模块间依赖单向：`permission-service`、`auth-service`、`org-service` 均可依赖 `common-domain`，业务模块之间只经事件/OHS/ACL 交互。

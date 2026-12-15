@@ -28,6 +28,19 @@
 | US-10 | ACTIVE 用户 | 变更凭证（合规密码） | 凭证整体替换，发布 UserPasswordChanged（I-U5） |
 | US-11 | PENDING_ACTIVATION 用户 | 尝试锁定/停用 | 抛出领域异常（非法迁移，I-U6） |
 
+### 认证流程（AuthenticationService，参考 Spring Security 语义）
+
+| 规格 ID | Given | When | Then |
+| --- | --- | --- | --- |
+| AU-01 | 锁定期内的 LOCKED 用户 + 正确密码 | 请求认证 | 拒绝（ACCOUNT_LOCKED），**不执行**凭证比对、不暴露密码对错（I-U7） |
+| AU-02 | 锁定期内的 LOCKED 用户 + 错误密码 | 请求认证 | 拒绝（ACCOUNT_LOCKED），失败计数不变 |
+| AU-03 | DISABLED 用户 + 正确密码 | 请求认证 | 拒绝（ACCOUNT_NOT_USABLE），凭证比对不执行 |
+| AU-04 | 凭证过期（expiresAt 已过）+ 正确密码 | 请求认证 | 拒绝（CREDENTIALS_EXPIRED），账户状态不变（I-U8） |
+| AU-05 | 用户不存在 | 请求认证 | 对外统一"认证失败"，审计记录 USER_NOT_FOUND（防枚举） |
+| AU-06 | ACTIVE 用户 + 正确密码 | 请求认证 | 成功，产出 AuthenticatedPrincipal（含 AuthMethod），发布 UserAuthenticated，计数清零 |
+| AU-07 | 寁码错误一次后正确 | 请求认证 | 成功，计数清零（I-U4） |
+| AU-08 | 密码策略实现替换（CredentialHasher 伪实现注入） | 认证 | 结果一致（策略可替换，hasher 不渗透领域逻辑） |
+
 ### 认证记录（AuthenticationRecord）
 
 | 规格 ID | Given | When | Then |
@@ -87,8 +100,8 @@
 ## 4. 实施顺序（红→绿→重构）
 
 1. User 聚合 + 状态机 + 事件（US-01~11）
-2. Role / Permission 聚合（RO-01~06）
-3. RoleAssignment（AS-01~04）
-4. Organization（OR-01~05）
-5. AuthenticationService 编排（复用 US-06~09 断言）
+2. AuthenticationService 认证流程（AU-01~08，含预检顺序、凭证过期、防枚举）
+3. Role / Permission 聚合（RO-01~06）
+4. RoleAssignment（AS-01~04）
+5. Organization（OR-01~05）
 6. PermissionChecker（PC-01~03）+ 事件契约（CC-01~02）

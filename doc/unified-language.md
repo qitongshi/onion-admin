@@ -12,8 +12,12 @@
 | 账户状态 | UserStatus | 用户生命周期状态：`PENDING_ACTIVATION` 待激活 / `ACTIVE` 启用 / `LOCKED` 锁定 / `DISABLED` 停用 | 枚举值对象 |
 | 凭证 | Credential | 用于证明用户身份的秘密材料（密码哈希+盐等），值对象，**不可变**，变更即整体替换 | 不存明文 |
 | 密码 | Password | 凭证的一种，仅以哈希形态存在于领域内 | 复杂度受规约约束 |
-| 认证 | Authentication | 用凭证换取"已认证身份"的过程，成功后发布领域事件 | 领域服务 |
-| 会话 | Session | 认证成功后颁发的一次有效访问上下文（令牌） | 接口层/基础设施落地 |
+| 认证 | Authentication | 用凭证换取"已认证主体"的过程，分**预检（账户状态）→ 凭证校验 → 后检（凭证过期）**三阶段 | 领域服务 |
+| 认证主体 | AuthenticatedPrincipal | 认证成功产出的主体快照（UserId、Username、UserStatus、认证方式） | 值对象，不可变 |
+| 认证方式 | AuthenticationMethod | 认证策略：`PASSWORD` 账号密码（本期）/ `OAUTH2` / `SMS`（预留） | 枚举+策略接口 |
+| 凭证过期 | Credentials Expiry | 密码超出有效期：账户可用但认证被拒并强制改密，区别于账户状态 | 凭证维度，独立于 UserStatus |
+| 认证失败原因 | AuthFailureReason | `ACCOUNT_NOT_USABLE` / `ACCOUNT_LOCKED` / `BAD_CREDENTIALS` / `CREDENTIALS_EXPIRED` / `USER_NOT_FOUND`（对外模糊化） | 枚举值对象 |
+| 会话 | Session | 认证成功后颁发的一次有效访问上下文（令牌） | Spring Security 接口层托管，不进领域 |
 | 锁定 | Lockout | 连续认证失败达到阈值后的临时禁入状态，到期或管理员解锁后恢复 | 策略可配置 |
 | 激活 | Activation | 待激活用户转为启用状态的动作 | 发布事件 |
 

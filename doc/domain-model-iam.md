@@ -15,14 +15,20 @@
 
 ```
 UserId(UUIDv7)  Username(3-50字符,全局唯一)  Email  Phone
-PasswordCredential { hash, salt, algorithm, updatedAt }   ← 整体替换，不局部修改
+PasswordCredential { hash, salt, algorithm, updatedAt, expiresAt? }  ← 整体替换，不局部修改
 UserStatus = PENDING_ACTIVATION | ACTIVE | LOCKED | DISABLED
 LockoutInfo  { failureCount, lockedUntil }                 ← 状态字段，转换生成新实例
+AuthFailureReason = ACCOUNT_NOT_USABLE | ACCOUNT_LOCKED | BAD_CREDENTIALS
+                  | CREDENTIALS_EXPIRED | USER_NOT_FOUND(仅内部审计，对外模糊)
+AuthMethod = PASSWORD | OAUTH2 | SMS                      ← 本期仅 PASSWORD
+AuthenticatedPrincipal { UserId, Username, UserStatus, AuthMethod, authenticatedAt }
 RoleCode(2-50,唯一)  RoleType = SYSTEM | CUSTOM
 PermissionCode = "资源:操作"（如 user:create）  Resource  Action
 OrgCode  OrgName  OrgPath(物化路径 "/root/hq/dev/")
 OrgType = GROUP | COMPANY | DEPARTMENT | VIRTUAL   OrgStatus = ACTIVE | DISABLED
 ```
+
+> 与 Spring Security `UserDetails` 的四个账户维度对齐：`enabled`↔UserStatus(DISABLED)、`locked`↔UserStatus(LOCKED)、`accountNonExpired`↔UserStatus(PENDING_ACTIVATION 语义近似)、`credentialsNonExpired`↔PasswordCredential.expiresAt。凭证过期**独立于账户状态**建模。
 
 ## 3. 聚合与领域事件
 
@@ -59,14 +65,56 @@ User
 | I-U4 | 锁定计数在成功认证后清零；达到阈值(默认5)后置 `lockedUntil = now + 锁定时长(默认30min)` |
 | I-U5 | 凭证替换必须发布 `UserPasswordChanged`，且新凭证满足 I-U2 |
 | I-U6 | 状态流转必须符合状态机；非法流转抛出领域异常 |
+| I-U7 | 认证预检顺序固定：先账户状态（I-U3）后凭证比对；锁定/停用用户**不暴露**凭证对错信息（防信息泄露） |
+| I-U8 | 凭证过期（PasswordCredential.expiresAt 已过）拒绝认证并返回 `CREDENTIALS_EXPIRED`，账户状态不受影响；改密后恢复 |
 
-### 3.2 AuthenticationRecord 聚合（身份上下文）
+### 3.2 认证流程建模（参考 Spring Security DaoAuthenticationProvider 语义）
 
-- 每次认证（无论成败）追加一条：`{ Username, UserId?, AuthResult(SUCCESS/FAILED/BLOCKED), OccurredAt, SourceIp }`
+认证编排在身份上下文内完成，流程显式分阶段，账户状态检查**先于**凭证比对（对应 Spring Security 的 pre/post authentication checks）：
+
+```
+AuthenticationService.authenticate(AuthMethod, 认证材料)
+ │
+ 1. 加载用户（UserRepository.ofUsername）
+ │    └─ 不存在 → 返回模糊失败（防用户枚举），审计记录 USER_NOT_FOUND
+ 2. 预检 preAuthCheck（账户状态，聚合内不变量 I-U3）
+ │    ├─ PENDING_ACTIVATION / DISABLED → ACCOUNT_NOT_USABLE
+ │    └─ LOCKED 未到期 → ACCOUNT_LOCKED
+ 3. 凭证校验（CredentialHasher.matches，策略接口）
+ │    └─ 失败 → 记 LockoutInfo 失败计数（I-U4），BAD_CREDENTIALS
+ 4. 后检 postAuthCheck（凭证维度）
+ │    └─ PasswordCredential.expiresAt 已过期 → CREDENTIALS_EXPIRED（强制改密）
+ 5. 成功 → 清零计数、发布 UserAuthenticated、产出 AuthenticatedPrincipal
+```
+
+**认证方式策略（AuthenticationMethod 策略接口，对应 AuthenticationProvider 家族）**：
+
+| 策略 | 本期 | 说明 |
+| --- | --- | --- |
+| `PasswordAuthenticationMethod` | ✅ | 账号+密码哈希校验 |
+| `OAuth2AuthenticationMethod` | 预留 | 外部 IdP，届时凭证模型扩展 |
+| `SmsAuthenticationMethod` | 预留 | 一次性验证码 |
+
+策略只负责"凭证校验"（第 3 步）；预检/后检/锁定计数是**所有策略共享的通用流程**，编排在 AuthenticationService 内——即 Spring Security 中 ProviderManager + DaoAuthenticationProvider 通用逻辑的领域化。
+
+**领域异常体系（对应 AuthenticationException 家族）**：
+
+| 领域异常 | 对应 Spring Security 异常 | 触发 |
+| --- | --- | --- |
+| `AccountNotUsableException` | DisabledException / AccountExpiredException | PENDING_ACTIVATION / DISABLED |
+| `AccountLockedException` | LockedException | 锁定期内 |
+| `BadCredentialsException` | BadCredentialsException | 凭证不匹配 |
+| `CredentialsExpiredException` | CredentialsExpiredException | 密码过期 |
+
+> 对外（接口层/登录响应）统一模糊为"认证失败"，具体原因仅进 AuthenticationRecord 审计，防枚举与信息泄露。
+
+### 3.3 AuthenticationRecord 聚合（身份上下文）
+
+- 每次认证（无论成败）追加一条：`{ Username, UserId?, AuthMethod, AuthFailureReason?, AuthResult(SUCCESS/FAILED), OccurredAt, SourceIp }`
 - 不可修改、不可删除（审计保留）。
 - 事件：`UserAuthenticated`、`UserAuthenticationFailed`、`UserBlockedByLockout`。
 
-### 3.3 Organization 聚合（组织上下文）
+### 3.4 Organization 聚合（组织上下文）
 
 ```
 Organization
@@ -89,7 +137,7 @@ Organization
 | I-O4 | 删除/停用机构前必须无 `ACTIVE` 状态子机构（默认禁止级联，待澄清确认） |
 | I-O5 | `OrgPath` 必须与 `parentOrgId` 链一致（由领域服务保证，构造校验） |
 
-### 3.4 Role 聚合（访问控制上下文）
+### 3.5 Role 聚合（访问控制上下文）
 
 ```
 Role
@@ -112,12 +160,12 @@ Role
 | I-R4 | 删除 `CUSTOM` 角色前必须已无用户授予记录（默认禁止级联，待澄清确认） |
 | I-R5 | 解绑不存在的权限绑定 → 领域异常 |
 
-### 3.5 Permission 聚合（访问控制上下文）
+### 3.6 Permission 聚合（访问控制上下文）
 
 - `PermissionCode = resource:action`，全局唯一，格式校验规约 `PermissionCodeFormatSpecification`。
 - 事件：`PermissionRegistered`、`PermissionDisabled`。
 
-### 3.6 RoleAssignment 聚合（访问控制上下文）
+### 3.7 RoleAssignment 聚合（访问控制上下文）
 
 ```
 RoleAssignment
@@ -138,13 +186,31 @@ RoleAssignment
 
 | 名称 | 上下文 | 职责 |
 | --- | --- | --- |
-| `AuthenticationService` | 身份 | 编排：查用户→校验状态→校验凭证→记 LockoutInfo/发事件；凭证比对委托 `CredentialHasher`（接口） |
-| `CredentialHasher` | 身份（接口，infra 实现） | 哈希与校验（BCrypt/Argon2） |
+| `AuthenticationService` | 身份 | 编排（对应 ProviderManager 语义）：加载用户→预检→委托策略校验凭证→后检→计数/发事件；自身不含具体凭证比对逻辑 |
+| `AuthenticationMethod`（策略接口） | 身份 | 各认证方式的凭证校验（对应 AuthenticationProvider 家族）；本期实现 `PasswordAuthenticationMethod` |
+| `CredentialHasher` | 身份（接口，infra 实现） | 哈希与校验（对应 PasswordEncoder：BCrypt/Argon2） |
 | `OrgTreeService` | 组织 | 移动机构的防环校验与 OrgPath 级联重算 |
 | `PermissionChecker` | 访问控制 | 鉴权：UserId+PermissionCode → 允许/拒绝（聚合 ACTIVE 角色的权限集） |
 | `PasswordComplexitySpecification` | 身份 | 密码复杂度判定（可组合规约） |
 | `UsernameUniqueSpecification` / `RoleCodeUniqueSpecification` / `OrgCodeUniqueSpecification` | 各上下文 | 唯一性（仓储实现支撑） |
 | `PermissionCodeFormatSpecification` | 访问控制 | `资源:操作` 格式判定 |
+
+### 4.1 Spring Security 集成边界（防腐层映射）
+
+| Spring Security 概念 | 本领域模型 | 归属层 |
+| --- | --- | --- |
+| `AuthenticationManager` / `ProviderManager` | `AuthenticationService` 编排 | domain |
+| `AuthenticationProvider` 家族 | `AuthenticationMethod` 策略 | domain 接口 / infra 实现 |
+| `UserDetailsService` | `UserRepository.ofUsername` + ACL 适配 | interfaces 适配器 |
+| `UserDetails` | `User` 聚合 / `UserSnapshot` | domain |
+| `PasswordEncoder` | `CredentialHasher` | domain 接口 / infra 实现 |
+| `Authentication`（结果） | `AuthenticatedPrincipal` + `AuthenticationRecord` | domain |
+| `GrantedAuthority` | `RoleCode`/`PermissionCode` 经 ACL 转换 | 防腐层（登录/鉴权时装配） |
+| `SecurityContext` / `SecurityContextHolder` / Session | 不进领域模型 | interfaces（Spring Security 托管） |
+| `AuthenticationException` 家族 | 领域异常（§3.2 表） | domain（接口层由 ACL 转译为 HTTP 语义） |
+| `DaoAuthenticationProvider` pre/post checks | 认证三阶段流程（§3.2） | domain（编排于 AuthenticationService） |
+
+> 原则：领域层不 import Spring Security；`GrantedAuthority` 的装配（ROLE_ 前缀、authority 字符串化）发生在接口层防腐适配器中，字段语义以统一语言为准。会话/记住我/CSRF 等框架能力由 Spring Security 原生提供，**不自建**（符合硬性约束第 3 条）。
 
 ## 5. 仓储接口（domain 层定义，infrastructure 实现）
 

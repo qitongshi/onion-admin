@@ -9,4 +9,21 @@
         <version>0.1.0-SNAPSHOT</version>
     </parent>
     <artifactId>permission-service</artifactId>
+    <name>permission-service</name>
+    <description>权限与 RBAC 上下文：Role / Permission / Menu / RoleAssignment、数据范围规则、鉴权</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.onion</groupId>
+            <artifactId>common-domain</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.assertj</groupId>
+            <artifactId>assertj-core</artifactId>
+        </dependency>
+    </dependencies>
 </project>
